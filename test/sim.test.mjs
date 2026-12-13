@@ -327,3 +327,12 @@ test('config.json is re-read when it changes, and a bad edit is rejected', () =>
   assert.throws(() => resolveConfig({}, { toolRepeatLimit: 1 }), /must be an integer >= 2/, 'a bad value is refused, not applied')
   rmSync(file, { force: true })
 })
+
+test('a Config reference object is read through get(), so a volatile edit is live', () => {
+  let value = 6
+  const ref = { get: () => value }
+  assert.equal(resolveConfig({ toolRepeatLimit: ref }, {}).toolRepeatLimit, 6, 'the reference is unwrapped')
+  value = 2
+  assert.equal(resolveConfig({ toolRepeatLimit: ref }, {}).toolRepeatLimit, 2, 'the next read sees the new value')
+  assert.equal(resolveConfig({ toolRepeatLimit: { get: () => undefined } }, {}).toolRepeatLimit, 5, 'an unset reference keeps DEFAULTS')
+})

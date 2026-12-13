@@ -35,7 +35,10 @@ DSH 自带的 `@deepseek-ai/dsh-repeat-tool-reminder` 只在第 3/5/8 次重复�
 
 三层，后者覆盖前者：`DEFAULTS`（内置）→ 本目录的 `config.json` → profile 的 `cordis.patch.yml` 里的 `config`。
 
-**日常改 `config.json` 就够了，改完下一个被计数的调用即生效（不需要重启 DSH，也不需要触发热载）**；文件按 mtime+size 缓存，值写错时插件只告警并沿用上一次可用配置，不会把自己搞崩。
+**最省事的两种改法**：
+
+1. **在 DSH 设置界面里改**（推荐给日常使用）：插件声明了 `Config`，所以「设置 → 插件 → 重复调用硬止损」会由 schema 自动生成表单，逐键可改、可重置回默认。表单写入落在 profile 的 `cordis.patch.yml`，即上面的第三层，**改完立即生效**，普通字段会重启本插件、`.volatile()` 字段就地生效——本插件的阈值都是 `.volatile()`，不会打断正在跑的会话。
+2. **改本目录的 `config.json`**：改完下一个被计数的调用即生效（不需要重启 DSH，也不需要触发热载）；文件按 mtime+size 缓存，值写错时插件只告警并沿用上一次可用配置，不会把自己搞崩。
 
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
@@ -77,6 +80,8 @@ dsh plugin --profile desktop add "<克隆后的绝对路径>"
 
 包里的 `cordis.patch.yml` 是 bundle patch，装载时会自动插入本行 —— **不要再在 profile patch 里插一次**（重复 id 会让 loader 崩）。DSH Desktop 的 profile 被 Electron 独占时，改为在 profile `package.json` 的 `dependencies` 加 `"dsh-repeat-loop-guard": "link:<本目录>"`、`dsh.profile.bundles` 加同名条目，再 `corepack pnpm install` 并重启。
 
+插件用 `@deepseek-ai/schemastery`（DSH 自带，profile 的 `node_modules` 里已有）声明 `Config`，这样设置界面能自动生成表单。以 `link:` 方式装到 profile 时，若解析不到该依赖，在插件目录里建一个指向 profile `node_modules/@deepseek-ai/schemastery` 的 junction 即可：`mklink /J node_modules\@deepseek-ai\schemastery <profile>\node_modules\@deepseek-ai\schemastery`。
+
 ## 测试
 
 ```bash
@@ -102,6 +107,8 @@ node test/sim.test.mjs
 止损后继续实测（v0.3）：子 agent 被要求"先连打 `ops_status` 热身、再创建 `guard-resume-check.txt` 并读回"。第 5 次被拒 → 本轮结束 → 分析轮判定"这次重复没有影响任务结果"（热身是任务的一部分，交付物未受影响）→ **在同一轮里继续**创建文件、读回确认（文件实际落盘 3 字节 `ok`）→ 最后单独一行写 `重复原因：热身步骤要求故意连续调用无参数 ops_status…`。即"没影响就继续、原因放最后"这条链路是通的。
 
 配置热生效实测（v0.4）：把 `config.json` 的 `toolRepeatLimit` 从 5 改成 3，**不重启、不触发热载**，再让子 agent 连打 `ops_status`：第 2 次收到提醒、第 3 次被拒，原文 `…连续调用 ops_status 3 次（参数：{}），达到上限：连续 3 次。…`。改回 5 后阈值随之复原。
+
+设置项实测（v0.5）：在 profile `cordis.patch.yml` 写入 `- id: dsh-repeat-loop-guard` / `config: {toolRepeatLimit: 3}`（即设置表单持久化的同一落点），子 agent 探针拿到 `blocked_at=3`；删掉该行恢复默认后复测 `blocked_at=5`，说明表单写入 → 插件读取这条链路是通的。实现上有一个坑：声明 `Config` 后 `apply(ctx, config)` 收到的是**字段引用**而不是取值（`JSON.stringify` 为 `{}`），必须按 `config.field.get()` 读（见 `dsh-doc` 的 `references/configuration.md`），本插件的 `layerEntries()` 已统一解引用，因此 `.volatile()` 字段改了就地生效。
 
 ## 已知边界
 

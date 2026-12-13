@@ -1,7 +1,7 @@
 {
   "name": "dsh-repeat-loop-guard",
-  "version": "0.4.0",
-  "description": "Hard stop for repetitive DSH agent loops: denies the repeating call, ends the turn, then opens an analysis turn that decides whether the repetition hurt the result. 重复调用硬止损：连续 5 次 / 交替 2 轮 / 同一提问 2 次即拦下。",
+  "version": "0.5.0",
+  "description": "Hard stop for repetitive DSH agent loops: denies the repeating call, ends the turn, then opens an analysis turn that decides whether the repetition hurt the result. 重复调用硬止损：连续 5 次 / 交替 2 轮 / 同一提问 2 次即拦下，阈值可在 DSH 设置里改。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -27,6 +27,9 @@
   ],
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.4"
   },
   "repository": {
     "type": "git",

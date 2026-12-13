@@ -33,6 +33,7 @@
 
 import { readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import z from '@deepseek-ai/schemastery'
 
 export const name = 'repeat-loop-guard'
 
@@ -92,18 +93,99 @@ const DEFAULTS = {
 }
 
 /**
+ * Schema for the DSH Settings form (`.volatile()` is what makes a field
+ * editable there). Every default mirrors `DEFAULTS`, so the form shows the
+ * effective value and a write persists into the profile patch — the highest
+ * layer of `resolveConfig`.
+ */
+export const Config = z.object({
+  toolRepeatLimit: z
+    .number()
+    .default(DEFAULTS.toolRepeatLimit)
+    .description('同一工具调用连续重复多少次时强制停止（≥2）')
+    .volatile(),
+  askRepeatLimit: z
+    .number()
+    .default(DEFAULTS.askRepeatLimit)
+    .description('同一个人工提问出现多少次时强制停止（≥2）')
+    .volatile(),
+  cycleRepeats: z
+    .number()
+    .default(DEFAULTS.cycleRepeats)
+    .description('同样的调用交替重复几轮（A/B/A/B）时强制停止（≥2）')
+    .volatile(),
+  maxCyclePeriod: z
+    .number()
+    .default(DEFAULTS.maxCyclePeriod)
+    .description('交替检测的最长块长度（≥1；3 可识别 A/B/C 循环）')
+    .volatile(),
+  maxStopsPerAgent: z
+    .number()
+    .default(DEFAULTS.maxStopsPerAgent)
+    .description('每个 agent 最多停止几次（≥1），防止插件自己变成循环')
+    .volatile(),
+  argumentsPreviewChars: z
+    .number()
+    .default(DEFAULTS.argumentsPreviewChars)
+    .description('提醒/停止消息里引用参数的长度上限（≥0）')
+    .volatile(),
+  exclude: z
+    .array(z.string())
+    .default(DEFAULTS.exclude)
+    .description('不参与计数的工具名（记录类工具常重复）')
+    .volatile(),
+  include: z
+    .array(z.string())
+    .default(DEFAULTS.include)
+    .description('只统计这些工具名；留空 = 统计所有未排除的工具')
+    .volatile(),
+  analysisFollowup: z
+    .boolean()
+    .default(DEFAULTS.analysisFollowup)
+    .description('停止后自动开启一轮，判断重复影响并继续或收尾')
+    .volatile(),
+  requeueClaimedMessages: z
+    .boolean()
+    .default(DEFAULTS.requeueClaimedMessages)
+    .description('停止时把本轮已领取的用户消息放回队列，不丢输入')
+    .volatile(),
+})
+
+/**
+ * Layer members are only trusted when they are plain values. A row whose plugin
+ * declares a `Config` hands `apply` a config reference per field — unwrap it
+ * with `.get()`, which also keeps `.volatile()` fields live in place — and any
+ * field that is neither a ref nor a plain value is treated as "not provided", so
+ * the layer below it — or `DEFAULTS` — applies.
+ */
+function layerEntries(source) {
+  if (source === null || typeof source !== 'object' || Array.isArray(source)) return {}
+  const picked = {}
+  for (const [key, raw] of Object.entries(source)) {
+    let value = raw
+    if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+      try {
+        value = value.get()
+      } catch {
+        continue
+      }
+    }
+    if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') {
+      picked[key] = value
+    } else if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+      picked[key] = value
+    }
+  }
+  return picked
+}
+
+/**
  * Resolve config in three layers — {@link DEFAULTS}, then `config.json` beside
  * this module, then the profile's `cordis.patch.yml` config — rejecting
  * unusable values loudly.
  */
 export function resolveConfig(config, fileConfig) {
-  const merged = { ...DEFAULTS }
-  for (const layer of [fileConfig, config]) {
-    if (layer === null || typeof layer !== 'object' || Array.isArray(layer)) continue
-    for (const [key, value] of Object.entries(layer)) {
-      if (value !== undefined) merged[key] = value
-    }
-  }
+  const merged = { ...DEFAULTS, ...layerEntries(fileConfig), ...layerEntries(config) }
   for (const key of ['toolRepeatLimit', 'askRepeatLimit', 'cycleRepeats']) {
     const value = merged[key]
     if (!Number.isInteger(value) || value < 2) {
@@ -361,17 +443,14 @@ function analysisText(exec, detected, config, stoppedAt) {
 
 export function apply(ctx, config) {
   // `config.json` beside this module wins over DEFAULTS; the profile config wins
-  // over both. Re-read on every counted call so a knob edit applies at once,
-  // without a host reload, and a bad edit keeps the last known-good config.
+  // over both. Both layers are re-read on every counted call — the profile one
+  // through its field refs, so a `.volatile()` edit applies at once — and a bad
+  // `config.json` edit keeps the last known-good values.
   let cfg = resolveConfig(config, readConfigFile().value)
-  let cfgStamp = readConfigFile().stamp
 
   function currentConfig() {
-    const file = readConfigFile()
-    if (file.stamp === cfgStamp) return cfg
-    cfgStamp = file.stamp
     try {
-      cfg = resolveConfig(config, file.value)
+      cfg = resolveConfig(config, readConfigFile().value)
     } catch (error) {
       log('warn', `config.json ignored, keeping the previous values: ${error instanceof Error ? error.message : String(error)}`)
     }
