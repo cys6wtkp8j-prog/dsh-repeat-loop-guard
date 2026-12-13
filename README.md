@@ -75,6 +75,7 @@ DSH 自带的 `@deepseek-ai/dsh-repeat-tool-reminder` 只在第 3/5/8 次重复�
 ## 安装
 
 ```bash
+git clone git@github.com:cys6wtkp8j-prog/dsh-repeat-loop-guard.git dsh-repeat-loop-guard
 dsh plugin --profile desktop add "<克隆后的绝对路径>"
 ```
 
