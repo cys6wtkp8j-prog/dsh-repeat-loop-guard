@@ -31,7 +31,7 @@
  * @module dsh-repeat-loop-guard
  */
 
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
 
@@ -63,6 +63,9 @@ export function readConfigFile(file = CONFIG_FILE) {
   }
 }
 
+/** The composer command surface the `/repeat-guard` editor registers into. */
+export const inject = ['commands']
+
 const DEFAULTS = {
   /** Identical tool calls in a row that trigger the hard stop. */
   toolRepeatLimit: 5,
@@ -92,11 +95,105 @@ const DEFAULTS = {
   requeueClaimedMessages: true,
 }
 
+/** Numeric knobs and their minimum, enforced by the `/repeat-guard` command. */
+const NUMERIC_FIELDS = {
+  toolRepeatLimit: { min: 2 },
+  askRepeatLimit: { min: 2 },
+  cycleRepeats: { min: 2 },
+  maxCyclePeriod: { min: 1 },
+  askWindowSize: { min: 1 },
+  argumentsPreviewChars: { min: 0 },
+  historySize: { min: 2 },
+  maxStopsPerAgent: { min: 1 },
+}
+
+const BOOLEAN_FIELDS = new Set(['analysisFollowup', 'requeueClaimedMessages'])
+const ARRAY_FIELDS = new Set(['exclude', 'include'])
+const STRING_FIELDS = new Set(['askToolName'])
+
 /**
- * Schema for the DSH Settings form (`.volatile()` is what makes a field
- * editable there). Every default mirrors `DEFAULTS`, so the form shows the
- * effective value and a write persists into the profile patch — the highest
- * layer of `resolveConfig`.
+ * Validate one `key=value` token of the `/repeat-guard` command.
+ * @param key - a key of {@link DEFAULTS}.
+ * @param rawValue - the text after `=`.
+ * @returns the typed value to persist.
+ */
+function coerceField(key, rawValue) {
+  const numeric = NUMERIC_FIELDS[key]
+  if (numeric !== undefined) {
+    const value = Number(rawValue)
+    if (!Number.isInteger(value) || value < numeric.min) throw new Error(`${key} 必须是 ≥ ${numeric.min} 的整数`)
+    return value
+  }
+  if (BOOLEAN_FIELDS.has(key)) {
+    if (rawValue === 'true' || rawValue === '1' || rawValue === 'on') return true
+    if (rawValue === 'false' || rawValue === '0' || rawValue === 'off') return false
+    throw new Error(`${key} 只能是 true 或 false`)
+  }
+  if (ARRAY_FIELDS.has(key)) {
+    if (rawValue === '' || rawValue === '-') return []
+    return rawValue.split(',').map(item => item.trim()).filter(item => item !== '')
+  }
+  if (STRING_FIELDS.has(key)) {
+    if (rawValue === '') throw new Error(`${key} 不能为空`)
+    return rawValue
+  }
+  throw new Error(`未知配置项 “${key}”；可用：${Object.keys(DEFAULTS).join(', ')}`)
+}
+
+/**
+ * Parse the body of a `/repeat-guard` invocation into a config patch.
+ * @param raw - text after the command name.
+ * @returns one value per `key=value` token.
+ */
+export function parseAssignments(raw) {
+  const patch = {}
+  for (const token of raw.trim().split(/\s+/).filter(item => item !== '')) {
+    const eq = token.indexOf('=')
+    if (eq <= 0) throw new Error(`无法解析 “${token}”，格式应为 key=value`)
+    const key = token.slice(0, eq)
+    patch[key] = coerceField(key, token.slice(eq + 1))
+  }
+  return patch
+}
+
+/**
+ * Merge one validated patch into `config.json` beside this module. A `null`
+ * value deletes the key, unknown keys and the file's `_note` survive, and the
+ * read cache is invalidated so the next counted call sees the new numbers.
+ * @param patch - validated values from {@link parseAssignments}.
+ * @param file - config path, overridable for tests.
+ * @returns the object written to disk.
+ */
+export function writeConfigFile(patch, file = CONFIG_FILE) {
+  const next = { ...readConfigFile(file).value }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete next[key]
+    else next[key] = value
+  }
+  writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`)
+  configFileCache = { stamp: null, value: {} }
+  return next
+}
+
+/**
+ * Render the values `resolveConfig` ended up with, one knob per line.
+ * @param cfg - effective configuration.
+ * @returns the text a command result shows.
+ */
+export function formatSettings(cfg) {
+  return Object.entries(DEFAULTS)
+    .map(([key, fallback]) => `  ${key}: ${JSON.stringify(cfg[key] ?? fallback)}`)
+    .join('\n')
+}
+
+/**
+ * Declaring `Config` is what turns `apply`'s second argument into field
+ * *references* (`config.field.get()`), and `.volatile()` is what makes an edit
+ * land without restarting the plugin — the runtime then re-reads the value on
+ * every counted call. The DSH plugin settings page does not currently render an
+ * editable form for this plugin; `/repeat-guard` writes `config.json` instead.
+ * Every default mirrors `DEFAULTS` so an unset field resolves to the built-in
+ * value instead of `undefined`.
  */
 export const Config = z.object({
   toolRepeatLimit: z
@@ -466,6 +563,43 @@ export function apply(ctx, config) {
     const logger = ctx.logger
     if (logger !== undefined && typeof logger[level] === 'function') logger[level](`[${name}] ${message}`)
   }
+
+  // `/repeat-guard` — change the thresholds from inside DSH. The composer command
+  // writes the same `config.json` the runtime reads on its next counted call, so
+  // no restart, no model round-trip. Layer priority still applies: a `config`
+  // block in the profile patch (`cordis.patch.yml`) overrides this file.
+  if (ctx.commands !== undefined) ctx.effect(() => ctx.commands.register({
+    name: 'repeat-guard',
+    description: '查看或修改重复调用拦截阈值（写入插件 config.json，下一次计数即生效）',
+    input: { hint: 'toolRepeatLimit=3 或 askRepeatLimit=2 或 exclude=todo_write,dtodo 或 reset' },
+    recordInput: false,
+    handler: (invocation) => {
+      const raw = typeof invocation.rawInput === 'string' ? invocation.rawInput.trim() : ''
+      if (raw === '') {
+        return { kind: 'success', text: `当前生效值（config.json 低于 cordis.patch.yml 的 config）：\n${formatSettings(currentConfig())}\n\n用法：/repeat-guard toolRepeatLimit=3 askRepeatLimit=2\n清空覆盖：/repeat-guard reset` }
+      }
+      if (raw === 'reset') {
+        try {
+          writeConfigFile(Object.fromEntries(Object.keys(DEFAULTS).map(key => [key, null])))
+        } catch (error) {
+          return { kind: 'error', text: `清除配置失败：${error instanceof Error ? error.message : String(error)}` }
+        }
+        return { kind: 'success', text: `已清空 config.json 的覆盖，回到内置默认值。\n${formatSettings(currentConfig())}` }
+      }
+      let patch
+      try {
+        patch = parseAssignments(raw)
+      } catch (error) {
+        return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
+      }
+      try {
+        writeConfigFile(patch)
+      } catch (error) {
+        return { kind: 'error', text: `写入 config.json 失败：${error instanceof Error ? error.message : String(error)}` }
+      }
+      return { kind: 'success', text: `已保存 ${Object.keys(patch).join(', ')}，下一次计数即生效。\n${formatSettings(currentConfig())}` }
+    },
+  }))
 
   function stateFor(agent) {
     let state = states.get(agent)

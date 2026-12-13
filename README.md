@@ -35,10 +35,13 @@ DSH 自带的 `@deepseek-ai/dsh-repeat-tool-reminder` 只在第 3/5/8 次重复�
 
 三层，后者覆盖前者：`DEFAULTS`（内置）→ 本目录的 `config.json` → profile 的 `cordis.patch.yml` 里的 `config`。
 
-**最省事的两种改法**：
+**三种改法**：
 
-1. **在 DSH 设置界面里改**（推荐给日常使用）：插件声明了 `Config`，所以「设置 → 插件 → 重复调用硬止损」会由 schema 自动生成表单，逐键可改、可重置回默认。表单写入落在 profile 的 `cordis.patch.yml`，即上面的第三层，**改完立即生效**，普通字段会重启本插件、`.volatile()` 字段就地生效——本插件的阈值都是 `.volatile()`，不会打断正在跑的会话。
+1. **在 DSH 输入框里敲 `/repeat-guard`**（推荐给日常使用，不改任何文件）：这个 slash 命令由宿主直接执行、不走模型。`/repeat-guard` 空着发送 = 列出当前生效值；`/repeat-guard toolRepeatLimit=3 exclude=todo_write,dtodo` = 改键；`/repeat-guard reset` = 清空所有覆盖、回到内置默认。它写的是本目录的 `config.json`，下一次被计数的调用立即生效，不用重启、不用热载。（注意：`cordis.patch.yml` 里的 `config` 仍是更高优先级的一层，会在回显里提示。）
 2. **改本目录的 `config.json`**：改完下一个被计数的调用即生效（不需要重启 DSH，也不需要触发热载）；文件按 mtime+size 缓存，值写错时插件只告警并沿用上一次可用配置，不会把自己搞崩。
+3. **profile 的 `cordis.patch.yml`**：优先级最高，见下文的 YAML 段。
+
+> 关于「设置 → 插件」里的表单：插件声明了 `Config` 只是为了拿到**字段引用**（`.volatile()` 就地生效），但当前 DSH 的设置页并不会为本插件渲染出可编辑表单，所以请用上面的 `/repeat-guard` 或直接改文件。
 
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
@@ -81,7 +84,7 @@ dsh plugin --profile desktop add "<克隆后的绝对路径>"
 
 包里的 `cordis.patch.yml` 是 bundle patch，装载时会自动插入本行 —— **不要再在 profile patch 里插一次**（重复 id 会让 loader 崩）。DSH Desktop 的 profile 被 Electron 独占时，改为在 profile `package.json` 的 `dependencies` 加 `"dsh-repeat-loop-guard": "link:<本目录>"`、`dsh.profile.bundles` 加同名条目，再 `corepack pnpm install` 并重启。
 
-插件用 `@deepseek-ai/schemastery`（DSH 自带，profile 的 `node_modules` 里已有）声明 `Config`，这样设置界面能自动生成表单。以 `link:` 方式装到 profile 时，若解析不到该依赖，在插件目录里建一个指向 profile `node_modules/@deepseek-ai/schemastery` 的 junction 即可：`mklink /J node_modules\@deepseek-ai\schemastery <profile>\node_modules\@deepseek-ai\schemastery`。
+插件用 `@deepseek-ai/schemastery`（DSH 自带，profile 的 `node_modules` 里已有）声明 `Config`，目的是拿到 `config.field.get()` 这样的字段引用（`.volatile()` 字段改了就地生效）。以 `link:` 方式装到 profile 时，若解析不到该依赖，在插件目录里建一个指向 profile `node_modules/@deepseek-ai/schemastery` 的 junction 即可：`mklink /J node_modules\@deepseek-ai\schemastery <profile>\node_modules\@deepseek-ai\schemastery`。
 
 ## 测试
 
@@ -89,7 +92,9 @@ dsh plugin --profile desktop add "<克隆后的绝对路径>"
 node test/sim.test.mjs
 ```
 
-不依赖 DSH 运行时：`test/sim.test.mjs` 用假的 ctx/agent 驱动全部瀑布（pre-execute / post-execute / pre-step / session event），覆盖第 4 次提醒、第 5 次拒绝、pre-step reject、分析轮唤醒、提问 2 次上限、参数变化重置、键序无关、用户插话清零、排除工具、claim 回填、`maxStopsPerAgent` 与配置校验。
+不依赖 DSH 运行时：`test/sim.test.mjs` 用假的 ctx/agent 驱动全部瀑布（pre-execute / post-execute / pre-step / session event），覆盖第 4 次提醒、第 5 次拒绝、pre-step reject、分析轮唤醒、提问 2 次上限、参数变化重置、键序无关、用户插话清零、排除工具、claim 回填、`maxStopsPerAgent`、配置校验，以及 `/repeat-guard` 的参数解析、写文件与命令注册。
+
+（`npm test` 用 `node --test test/`，会为每个测试文件 spawn 子进程；某些沙箱里该 spawn 会被 EPERM 拦住，直接 `node test/sim.test.mjs` 即可。）
 
 ## 实测记录（2026-12-13，本机 DSH 0.2.2-rc.5）
 
@@ -109,7 +114,7 @@ node test/sim.test.mjs
 
 配置热生效实测（v0.4）：把 `config.json` 的 `toolRepeatLimit` 从 5 改成 3，**不重启、不触发热载**，再让子 agent 连打 `ops_status`：第 2 次收到提醒、第 3 次被拒，原文 `…连续调用 ops_status 3 次（参数：{}），达到上限：连续 3 次。…`。改回 5 后阈值随之复原。
 
-设置项实测（v0.5）：在 profile `cordis.patch.yml` 写入 `- id: dsh-repeat-loop-guard` / `config: {toolRepeatLimit: 3}`（即设置表单持久化的同一落点），子 agent 探针拿到 `blocked_at=3`；删掉该行恢复默认后复测 `blocked_at=5`，说明表单写入 → 插件读取这条链路是通的。实现上有一个坑：声明 `Config` 后 `apply(ctx, config)` 收到的是**字段引用**而不是取值（`JSON.stringify` 为 `{}`），必须按 `config.field.get()` 读（见 `dsh-doc` 的 `references/configuration.md`），本插件的 `layerEntries()` 已统一解引用，因此 `.volatile()` 字段改了就地生效。
+配置链路实测（v0.5）：在 profile `cordis.patch.yml` 写入 `- id: dsh-repeat-loop-guard` / `config: {toolRepeatLimit: 3}`（即设置表单会持久化到的同一落点），子 agent 探针拿到 `blocked_at=3`；删掉该行恢复默认后复测，探针在第 5 次被拒（`blocked_at=5`），说明「profile config → 插件读取」这条链路是通的。实现上有一个坑：声明 `Config` 后 `apply(ctx, config)` 收到的是**字段引用**而不是取值（`JSON.stringify` 为 `{}`），必须按 `config.field.get()` 读（见 `dsh-doc` 的 `references/configuration.md`），本插件的 `layerEntries()` 已统一解引用，因此 `.volatile()` 字段改了就地生效。而「设置 → 插件」页目前不会为本插件渲染表单，日常改用 `/repeat-guard` 命令（它直接写 `config.json`，与上述 patch 层是同一套读取逻辑，只是优先级低一层）。
 
 ## 已知边界
 

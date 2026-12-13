@@ -1,11 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { apply, name, readConfigFile, resolveConfig } from '../index.js'
+import {
+  apply,
+  formatSettings,
+  name,
+  parseAssignments,
+  readConfigFile,
+  resolveConfig,
+  writeConfigFile,
+} from '../index.js'
 
 /** Minimal cordis stand-in: records handlers, lets the test drive each waterfall. */
 function makeCtx() {
@@ -335,4 +343,53 @@ test('a Config reference object is read through get(), so a volatile edit is liv
   value = 2
   assert.equal(resolveConfig({ toolRepeatLimit: ref }, {}).toolRepeatLimit, 2, 'the next read sees the new value')
   assert.equal(resolveConfig({ toolRepeatLimit: { get: () => undefined } }, {}).toolRepeatLimit, 5, 'an unset reference keeps DEFAULTS')
+})
+
+test('/repeat-guard assignments are typed, validated and refuse unknown knobs', () => {
+  assert.deepEqual(parseAssignments(''), {}, 'no body means "show the values"')
+  assert.deepEqual(
+    parseAssignments('toolRepeatLimit=3 analysisFollowup=false exclude=a,b'),
+    { toolRepeatLimit: 3, analysisFollowup: false, exclude: ['a', 'b'] },
+  )
+  assert.deepEqual(parseAssignments('exclude=-'), { exclude: [] }, '"-" clears the list')
+  assert.throws(() => parseAssignments('toolRepeatLimit=1'), /≥ 2/, 'below the minimum is refused')
+  assert.throws(() => parseAssignments('toolRepeatLimit=2.5'), /整数/, 'non-integer is refused')
+  assert.throws(() => parseAssignments('analysisFollowup=maybe'), /true 或 false/)
+  assert.throws(() => parseAssignments('noSuchKnob=1'), /未知配置项/)
+  assert.throws(() => parseAssignments('toolRepeatLimit'), /key=value/)
+})
+
+test('the command writes config.json, keeps foreign keys, and null deletes a knob', () => {
+  const file = join(tmpdir(), `repeat-loop-guard-${randomUUID()}.json`)
+  writeFileSync(file, '{"_note": "kept", "toolRepeatLimit": 3, "other": "kept"}')
+  assert.equal(readConfigFile(file).value.toolRepeatLimit, 3, 'warm the cache')
+
+  writeConfigFile({ askRepeatLimit: 4, toolRepeatLimit: null }, file)
+  const written = JSON.parse(readFileSync(file, 'utf8'))
+  assert.deepEqual(written, { _note: 'kept', other: 'kept', askRepeatLimit: 4 }, 'null deletes, foreign keys survive')
+  assert.equal(readConfigFile(file).value.toolRepeatLimit, undefined, 'the write invalidates the cache')
+  assert.equal(readConfigFile(file).value.askRepeatLimit, 4)
+  rmSync(file, { force: true })
+})
+
+test('formatSettings lists every knob, falling back to DEFAULTS', () => {
+  const text = formatSettings({ toolRepeatLimit: 3 })
+  assert.match(text, /toolRepeatLimit: 3/)
+  assert.match(text, /askRepeatLimit: 2/, 'an absent knob shows its default')
+  assert.match(text, /exclude: \["todo_write","dtodo","memory"\]/)
+})
+
+test('apply() registers /repeat-guard and routes bad input to an error result', () => {
+  const ctx = makeCtx()
+  let registered
+  ctx.commands = { register(definition) { registered = definition; return () => {} } }
+  ctx.effect = fn => fn()
+  apply(ctx, {})
+
+  assert.equal(registered.name, 'repeat-guard', 'the composer command exists while the plugin is loaded')
+  const listing = registered.handler({ rawInput: '  ' })
+  assert.equal(listing.kind, 'success')
+  assert.match(listing.text, /toolRepeatLimit: \d+/, 'no body prints the effective values')
+  assert.match(registered.handler({ rawInput: 'nope=1' }).text, /未知配置项/)
+  assert.match(registered.handler({ rawInput: 'toolRepeatLimit=1' }).text, /≥ 2/)
 })
