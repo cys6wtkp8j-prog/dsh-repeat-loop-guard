@@ -78,8 +78,9 @@ DSH 自带的 `@deepseek-ai/dsh-repeat-tool-reminder` 只在第 3/5/8 次重复�
 ## 安装
 
 ```bash
-git clone git@github.com:cys6wtkp8j-prog/dsh-repeat-loop-guard.git dsh-repeat-loop-guard
-dsh plugin --profile desktop add "<克隆后的绝对路径>"
+git clone https://github.com/cys6wtkp8j-prog/dsh-repeat-loop-guard.git   # 或 git@github.com:...（配好 SSH 时）
+cd dsh-repeat-loop-guard
+dsh plugin --profile desktop add "$(pwd)"
 ```
 
 包里的 `cordis.patch.yml` 是 bundle patch，装载时会自动插入本行 —— **不要再在 profile patch 里插一次**（重复 id 会让 loader 崩）。DSH Desktop 的 profile 被 Electron 独占时，改为在 profile `package.json` 的 `dependencies` 加 `"dsh-repeat-loop-guard": "link:<本目录>"`、`dsh.profile.bundles` 加同名条目，再 `corepack pnpm install` 并重启。
