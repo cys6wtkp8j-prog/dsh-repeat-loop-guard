@@ -1,0 +1,42 @@
+{
+  "name": "dsh-repeat-loop-guard",
+  "version": "0.4.0",
+  "description": "Hard stop for repetitive DSH agent loops: denies the repeating call, ends the turn, then opens an analysis turn that decides whether the repetition hurt the result. 重复调用硬止损：连续 5 次 / 交替 2 轮 / 同一提问 2 次即拦下。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "config.json",
+    "README.md",
+    "cordis.patch.yml",
+    "test/sim.test.mjs"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "loop-guard",
+    "agent-safety"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/cys6wtkp8j-prog/dsh-repeat-loop-guard.git"
+  },
+  "homepage": "https://github.com/cys6wtkp8j-prog/dsh-repeat-loop-guard#readme",
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "_note": "改这个文件立即生效（下一次被计数的调用时读取，无需重启 DSH）。数值含义见 README 的「可调参数」表。profile 的 cordis.patch.yml 里的 config 优先级更高。",
+  "toolRepeatLimit": 5,
+  "askRepeatLimit": 2,
+  "cycleRepeats": 2,
+  "maxCyclePeriod": 3,
+  "askWindowSize": 6,
+  "maxStopsPerAgent": 3,
+  "historySize": 32,
+  "argumentsPreviewChars": 240,
+  "exclude": ["todo_write", "dtodo", "memory"],
+  "include": [],
+  "analysisFollowup": true,
+  "requeueClaimedMessages": true
+}
